@@ -1,0 +1,37 @@
+# WLWT Newsroom Tools — files Git should ignore.
+# The source files (the .py files, README.md, INSTALL.txt, run.bat) are tracked;
+# everything below is runtime data or generated output that should NOT be committed.
+# NOTE: .gitignore only treats '#' as a comment at the START of a line, so every
+# note here is on its own line above the pattern it describes.
+
+# Python bytecode cache
+__pycache__/
+*.pyc
+
+# SQLite databases created at runtime (reports.db, maintenance.db)
+*.db
+# ...and their write-ahead-log sidecar files
+*.db-wal
+*.db-shm
+
+# Configuration written by the Settings page.
+# Excluded because it holds the settings passcode hash and machine-specific setup;
+# the app recreates it from defaults on first run.
+config.json
+
+# Monitor state the app writes to disk while running
+market_status.json
+history.json
+
+# Nightly reports.db backups
+backups/
+
+# Competitor screenshots captured by the Market Monitor
+snapshots/
+
+# Log files
+*.log
+
+# OS / editor cruft
+.DS_Store
+Thumbs.db

@@ -1,0 +1,161 @@
+============================================================
+ Channel 5 Market Monitor - Install & Run
+============================================================
+
+You only install two things: Python, and Playwright's browser.
+Everything else the tool needs is built into Python.
+
+These steps are for Windows (the usual newsroom PC). Mac/Linux
+notes are at the bottom.
+
+
+------------------------------------------------------------
+ ONE-TIME SETUP
+------------------------------------------------------------
+
+1) INSTALL PYTHON
+   - Download Python 3 (3.9 or newer) from:
+        https://www.python.org/downloads/
+   - Run the installer and TICK the box:
+        [x] Add python.exe to PATH
+     (This is the box everyone misses. Avoid the Microsoft
+      Store version - use the installer from python.org.)
+   - Open a NEW Command Prompt and confirm it works:
+        py --version
+
+2) PUT THE FOLDER SOMEWHERE PERMANENT
+   - Unzip "WLWT-Market-Monitor" to a spot the PC will keep,
+     for example:  C:\MarketMonitor\WLWT-Market-Monitor
+   - Don't run it from Downloads - the tool creates a
+     "snapshots" folder, a status file, and a log right next
+     to market_monitor.py.
+
+3) INSTALL PLAYWRIGHT (two commands, both required)
+   - Open Command Prompt and go to the folder:
+        cd C:\MarketMonitor\WLWT-Market-Monitor
+   - Then run:
+        py -m pip install playwright
+        py -m playwright install chromium
+   - The first installs the package; the second downloads the
+     Chromium browser it drives. Skipping the second gives a
+     "browser not found" error at launch. You only need
+     chromium, not the other browsers.
+     (If your station blocks these downloads, ask IT to allow
+      pypi.org and the Playwright browser download, or to run
+      these two commands for you.)
+
+
+------------------------------------------------------------
+ RUNNING IT
+------------------------------------------------------------
+
+EASIEST:  double-click  run.bat
+   - It finds Python, checks Playwright is installed, then
+     starts the monitor in a window. Leave that window open.
+   - If something's missing, it tells you what to do.
+
+OR from Command Prompt, in the folder:
+        py market_monitor.py
+   (plain "python market_monitor.py" also works if PATH is set)
+
+To STOP it: click the window and press  Ctrl+C  (or just close
+the window).
+
+
+------------------------------------------------------------
+ OPENING THE DASHBOARD
+------------------------------------------------------------
+
+- On the monitor PC itself:
+        http://localhost:8090/
+- From any other desk on the newsroom network:
+        http://<that-PCs-IP>:8090/
+  Find the IP by running  ipconfig  on the monitor PC and
+  reading the IPv4 Address.
+
+- For other desks to reach it, IT needs to allow INBOUND
+  TCP port 8090 in Windows Defender Firewall on the monitor
+  PC. Localhost works without any firewall change.
+
+Tiles:  LIVE (green) . BREAKING = live off-schedule (red) .
+OFF-AIR (gray) . UNKNOWN (couldn't load).
+Click a tile to enlarge + fast-refresh it (Esc to release).
+"Wall mode" makes a full-screen video wall.
+
+
+------------------------------------------------------------
+ OPTIONAL - CONFIGURE
+------------------------------------------------------------
+
+Open market_monitor.py in any text editor. The CONFIG block
+near the top is where you change things. It runs fine
+untouched. Common tweaks:
+
+- STATIONS      : add/remove a station or fix a URL. Each
+                  station's "group" sets which dashboard
+                  section it shows in; "times" sets its
+                  newscast schedule (empty {} = LIVE/OFF only).
+- PINNED_STATION: which tile is pinned first ("your station").
+- Alerts        : off by default. Set EMAIL_ENABLED = True or
+                  WEBHOOK_ENABLED = True and fill in the SMTP
+                  or Teams webhook fields to get a push when a
+                  station goes live off-schedule.
+- CHECK_SECONDS : how often each station is checked (90s).
+- STATE_TOLERANCE: anti-flap - how many consistent reads
+                  before a tile drops to OFF (default 2).
+
+Before leaving it running against the competitors, confirm
+each station's terms of use permit automated checking.
+
+
+------------------------------------------------------------
+ KEEPING IT RUNNING
+------------------------------------------------------------
+
+- While the window is open it self-restarts on crashes
+  (15-second back-off, built in). If it stops, the dashboard
+  shows a "monitor may be offline" banner.
+- For an unattended PC that should survive reboots, ask IT to
+  add a Task Scheduler task that runs run.bat (or
+  "py market_monitor.py") at logon / "run whether user is
+  logged on or not". Otherwise, just leaving the window open
+  is fine.
+
+
+------------------------------------------------------------
+ MAC / LINUX
+------------------------------------------------------------
+
+- Install Python 3 your usual way.
+- Then, in the folder:
+        pip3 install playwright
+        python3 -m playwright install chromium
+- Run it with:
+        python3 market_monitor.py
+- On Linux, if the browser complains about missing system
+  libraries:
+        python3 -m playwright install-deps chromium
+- (run.bat is Windows-only.)
+
+
+------------------------------------------------------------
+ QUICK TROUBLESHOOTING
+------------------------------------------------------------
+
+- "Python was not found" / "py is not recognized"
+     Python isn't installed or wasn't added to PATH. Reinstall
+     and tick "Add python.exe to PATH", open a NEW Command
+     Prompt, try again.
+
+- "browser not found" / Playwright/executable errors
+     You skipped step 3's second command. Run:
+        py -m playwright install chromium
+
+- Dashboard won't load from another desk
+     Check the URL uses the monitor PC's IP and :8090, the
+     monitor window is still running, and IT has allowed
+     inbound TCP 8090.
+
+- A tile looks wrong (always OFF, or falsely BREAKING)
+     See the notes in README.md - a station's schedule or its
+     live-detection may need a small tweak.
