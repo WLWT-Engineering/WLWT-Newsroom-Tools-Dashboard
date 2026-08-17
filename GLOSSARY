@@ -1,0 +1,181 @@
+WLWT Newsroom Tools — Project Guide & Glossary
+
+A developer handoff document. It explains what the project is, what every file does and why, the design decisions behind it, the data model, how to run and test it, known gotchas, and where to take it next. If you're picking this up cold, read sections 1–4, then keep 8 (glossary) and 9 (testing) nearby.
+
+1. What this is
+
+An internal dashboard for the WLWT newsroom: three tools served by one small Python web app on one machine, one process, one port (8090). Anyone on the station LAN opens it in a browser. There are no user accounts; it's a trusted-LAN tool. The three tools:
+
+Channel 5 Market Monitor — watches competitor/regional station websites and shows who is live, off-air, or apparently breaking.
+Post-Show Report — crew log per-shift reports of technical issues; the app surfaces recurring "repeat problems" and trends.
+Maintenance — recurring engineering tasks on a rule-driven calendar, with a "what's due" view and a per-task service/audit history.
+2. Design philosophy (the constraints that shaped everything)
+A non-developer has to be able to run and own it. It runs on a newsroom PC by double-clicking run.bat. That pushed us toward the standard library, a single launch command, and browser-editable settings instead of code edits.
+Trusted LAN, no real security surface. No logins; a light passcode on Settings only. We favor simplicity over auth/hardening because the threat model is "keep casual hands off the config," not "defend against attackers."
+The monitor must stay trustworthy = read-only. It only observes and reports. We deliberately never gave it the ability to take actions.
+Minimal dependencies. Only the Market Monitor needs a third-party library (Playwright). Everything else is Python stdlib, including the databases (sqlite3) and the web server (http.server). No web framework, no build step, no Node toolchain in production.
+Server-rendered HTML strings. Pages are built as Python strings and sent whole. No React/Vue/bundler. This keeps the whole thing runnable anywhere Python is, with nothing to compile.
+Incremental, verified builds. Every change was compiled, its embedded JS syntax-checked, and exercised against a live in-process server before shipping (see section 9).
+3. Tech stack and why
+Piece	What	Why this choice
+Python 3.9+	Language/runtime	Already on most PCs or a one-click install; batteries-included stdlib covers almost everything here.
+http.server.ThreadingHTTPServer	The web server	Stdlib, zero install. Threading so multiple newsroom browsers can hit it at once. We didn't need Flask/Django.
+sqlite3 (stdlib)	Databases	File-based, zero-config, transactional. Perfect for a single-PC multi-user LAN tool. Two DBs: reports.db, maintenance.db.
+Playwright + headless Chromium	Competitor-site checks	The Market Monitor loads real competitor pages to judge live/off/breaking. Playwright drives a headless browser reliably. It's the only external dependency.
+json (stdlib)	Config + monitor state	config.json for settings; market_status.json/history.json for monitor state.
+hashlib PBKDF2 (stdlib)	Settings passcode hashing	Store a salted hash, never plaintext. Light but responsible.
+Plain HTML/CSS/JS strings	UI	Dark theme defined once in CSS constants; a little vanilla JS for form interactivity. No framework.
+4. How it runs (architecture)
+
+wlwt_site.py is the entry point and the only process. On startup it:
+
+rdb.init_db() and mnt.init_db() — create the SQLite tables if missing.
+load_site_config() / load_reports_config() / load_maintenance_config() — read (and seed on first run) the sections of config.json.
+mon.start_engine(serve_http=False) — initialize the Market Monitor's in-memory state and history without starting the monitor's own HTTP server.
+Start two background threads:
+mon.capture_loop() — the monitor's watch loop (Playwright checks each station on an interval).
+backup_loop() — once a day, copies reports.db into backups/.
+Start one ThreadingHTTPServer on port 8090 whose handler routes every URL.
+
+Request flow: a browser request hits Handler.do_GET/do_POST, which matches the path and calls a *_body() function that returns an HTML string, wrapped by page(title, active, body) (adds the shared nav + dark CSS). Data comes from the rdb/mnt/mon/config_store modules. The Market Monitor page is special: it reuses the monitor's big DASH HTML and injects the shared nav into it (see "nav injection" in the glossary).
+
+Why one process: the "one site" payoff — a site-wide breaking badge that shows on every page — only works if the monitor's live state and the other tools share a process. So the monitor engine runs in-thread and the unified server reads its STATE directly.
+
+5. File-by-file
+wlwt_site.py — the web app (largest file)
+
+The unified server, all routing, and every page except the monitor dashboard. Contains:
+
+CSS constants NAV_CSS (shared navy header/badge/banner) and SITE_CSS (the dark theme for all body content).
+nav_html(active) / page(...) — the shared shell wrapped around every page.
+NAV_SCRIPT — the tiny JS that polls /market_status.json every 20s and lights the breaking badge/banner site-wide.
+Home (home_body) — the three "door" cards with live counts.
+Post-Show Report — new_report_body (the form), trends_body (the review hub: recent → flags → numbers), system_view_body (per-system history), report_detail_body (one report + status/root-cause update).
+Maintenance — maintenance_due_body, maintenance_calendar_body, maintenance_all_body, maintenance_add_body, maintenance_task_body (audit page), plus _task_row/_done_row helpers.
+Settings — settings_body (the editable config form + hidden passcode control), settings_lock_body (the lock screen), the passcode/session helpers (pin_is_set, check_pin, new_session, valid_session), and the backup helpers (do_backup, backup_loop, _list_backups, prune_backups).
+Handler — the BaseHTTPRequestHandler with do_GET/do_POST, cookie reading, and the redirect/send helpers.
+run() — wires up the startup sequence above.
+market_monitor.py — the Market Monitor engine + dashboard
+
+Self-contained and also runnable on its own (python market_monitor.py). Key pieces:
+
+STATIONS, STATE, HISTORY — station config, live per-station state, and the rolling history used for the history panel and daily rollup.
+DASH — the entire monitor dashboard as one big HTML/JS string (status tiles, wall mode, station history, keyboard shortcuts). The unified site serves this with the shared nav injected on top.
+Capture seam — the monitor talks to a Capture interface (check/snapshot/close). WebCapture implements it with Playwright. make_capture() is a factory keyed on CAPTURE_MODE ("web" today; "tuner" reserved for a future cable/air feed). This is why swapping to real tuners later won't touch the dashboard/history/alerts code.
+evaluate(...) — anti-flap logic: a station must fail/change repeatedly (FAIL_TOLERANCE, STATE_TOLERANCE) before its state flips, so brief blips don't cause false "breaking" alerts.
+capture_loop() / start_engine(serve_http=) — split so the unified site runs the loop without the monitor's standalone server.
+apply_monitor_config() / current_monitor_config() — read/emit the monitor section of config.json (applied at import, so station changes take effect on restart).
+--check — a one-pass dry run that prints a per-station table and exits; handy for verifying connectivity without launching the whole app.
+reports_db.py — Post-Show Report data (SQLite)
+
+Tables shifts and reports. Notable functions: add_submission (writes a shift row plus a report row per issue), recent, flags (the repeat-problem detector), counts, trends, per_week, median_fix_days, reports_for_system, and backup (SQLite online-backup API).
+
+maintenance_db.py — Maintenance data (SQLite)
+
+Tables tasks and completions. The heart is the recurrence logic: occurs_on(rule, start, date) answers "does this task land on this day," and task_status(...) computes the current due date and state (overdue/today/upcoming) from the rule plus the last completion. Also month_occurrences (for the calendar), describe (human text), and completion helpers including todays_completion and delete_todays_completions (for the "Done today" section and undo).
+
+config_store.py — the config file
+
+Thin wrapper over config.json: load, save (atomic write), get_section, set_section, and ensure_section (seed a section from defaults on first run). Cached in memory; guarded by a lock.
+
+Support files
+run.bat — Windows double-click launcher (starts wlwt_site.py).
+INSTALL.txt — plain-text setup notes for a non-developer.
+README.md — the repo landing page (contents/install/run/clone).
+.gitignore — keeps runtime data (*.db, config.json, backups/, snapshots/, logs, __pycache__/) out of Git.
+6. Data & configuration
+config.json (created on first run, seeded from code defaults)
+
+Sections:
+
+monitor — check_seconds, pinned_station, group_order, daily_rollup, alert_recipients, and stations[] (each {name, url, group, use_schedule, times}). times is the per-station breaking schedule; use_schedule toggles it.
+reports — shows_by_shift, categories, positions, repeat_threshold, and systems_by_category (drives the category-dependent System dropdown).
+site — settings_pin ({hash, salt} or null; default seeds passcode 1111) and backups ({enabled, keep_days}).
+maintenance — areas.
+reports.db
+shifts(id, created_at, date, shift, position, reporter, outcome) — one row per submission; outcome is clean or issues.
+reports(id, shift_id, ..., category, system, severity, reached_air, description, status, root_cause) — one row per issue. status is open/investigating/resolved.
+maintenance.db
+tasks(id, name, area, assignee, recurrence, start_date, priority, notes, active) — recurrence is a string: daily, weekly:Mon,Fri, or monthly:7.
+completions(id, task_id, done_at, done_date, who) — one row each time a task is marked done (done_date can be backfilled to a past date).
+
+All of these live in the project folder and are git-ignored.
+
+7. Key design decisions and why
+Config in a data file, edited in the browser. So a non-developer can change the station list, show/category/system lists, thresholds, and areas without touching code. Reports-side lists, threshold, interval, rollup, and recipients apply live; the station list and pinned station apply on restart, because the monitor's live STATE/DASH are built from the station set at import and hot-swapping them safely mid-run isn't worth the risk.
+The maintenance calendar is generated from recurrence rules, not stored per-month. Every future month is therefore already populated — nothing is copied forward and there's no monthly job to run or miss. Editing a task updates all months at once.
+"Due/overdue" is derived from rule + last completion, giving one current due per task. An undone task shows once as overdue instead of piling up multiple missed instances.
+Repeat-flag detection over raw counts. The Post-Show Report's value is spotting the same system failing repeatedly; flags() groups by category+system over a window and a threshold, which is why the System field became a controlled dropdown (free text like "mic 3" vs "Mic 3" would fragment the flags).
+Anti-flap on the monitor. Competitor sites hiccup; tolerances prevent a single failed check from crying "breaking."
+Capture seam. The monitor's judgment of live/off is isolated behind an interface so a future switch from web-scraping to real ATSC/QAM tuners changes only that layer, not the whole app.
+Light passcode, honestly scoped. PBKDF2-salted hash in config.json, plus an in-memory session cookie after unlock. It's a deterrent, not authentication — documented as such so nobody over-trusts it.
+8. Glossary
+STATE — the Market Monitor's in-memory dict of per-station status the dashboard reads via /market_status.json.
+DASH — the monitor dashboard as one big HTML/JS string in market_monitor.py.
+Nav injection — serving the monitor page by string-inserting the shared WLWT nav into DASH (and a CSS rule to hide it in wall mode), so the monitor keeps its full-screen dashboard while still showing the site nav.
+Breaking badge — the red count on the Market Monitor nav item, updated on every page by NAV_SCRIPT polling /market_status.json.
+Wall mode — the monitor's full-screen video-wall layout (status-colored borders, big tiles), toggled with the F key.
+Anti-flap — tolerance counters (FAIL_TOLERANCE, STATE_TOLERANCE) that require repeated signals before a station's state changes.
+Daily rollup — a once-a-day summary of monitor activity.
+Capture seam / Capture / WebCapture / make_capture — the interface and factory that isolate how the monitor observes stations (web today, tuner later).
+Clean shift — a Post-Show Report submission with no issues; it forms the baseline that repeat-flags are measured against.
+Repeat flag — a category+system logged ≥ repeat_threshold times within the window (30 days); surfaced on Trends and the per-system view.
+Reached air — whether a logged issue actually made it to broadcast (vs caught in-house); tracked because it changes severity.
+Per-system view — a read-only page aggregating every report for one category+system (reports_for_system).
+Recurrence rule — the daily / weekly:Days / monthly:N string on a maintenance task.
+occurs_on / task_status — the functions that expand a rule to dates and compute a task's current due state.
+Effective due — the single date a task next needs attention (its missed occurrence if overdue, else its next future occurrence).
+Done today — maintenance tasks completed today, shown crossed-off in their own section with an undo, separate from what's still due.
+ensure_section — seeds a config.json section from code defaults the first time the app runs.
+Live vs restart — which settings take effect immediately vs on the next start (station list + pinned = restart; everything else = live).
+Session cookie / wlwt_set — the in-memory token set after unlocking Settings so you aren't re-prompted for 30 minutes.
+9. Developing & testing
+
+Run locally: python wlwt_site.py, open http://localhost:8090/.
+
+The key testing trick — stub Playwright. wlwt_site.py imports market_monitor, which imports Playwright at module load. To test the app without a real browser, inject a fake module before importing:
+
+python
+import types, sys
+pw = types.ModuleType("playwright"); sub = types.ModuleType("playwright.sync_api")
+sub.sync_playwright = lambda *a, **k: None
+pw.sync_api = sub
+sys.modules["playwright"] = pw; sys.modules["playwright.sync_api"] = sub
+import wlwt_site as site   # now imports cleanly
+
+Then start ThreadingHTTPServer(("127.0.0.1", PORT), site.Handler) in a thread and hit it with urllib.request (use an HTTPCookieProcessor opener to test the Settings lock/unlock flow).
+
+The verification protocol used throughout this project (do this on every change):
+
+python -m py_compile every .py file.
+Extract each page's inline <script> blocks and run node --check on them — catches JS syntax errors in the server-rendered pages before shipping.
+Spin up the stubbed live server and smoke-test the affected routes (GET renders, POST persists, redirects/404s behave).
+Clean scratch files (config.json, *.db, backups/, snapshots/, logs, __pycache__/) so tests start fresh and nothing runtime gets committed.
+
+Data resets: delete config.json to reseed all settings from defaults (this also resets the passcode to 1111); delete the .db files to wipe logged data.
+
+10. Gotchas (things that have bitten us or will)
+Windows strftime. Directives like %-d (no leading zero) are Linux-only and raise ValueError on Windows. Build day-of-month as str(date.day) instead. Grep for %- before shipping.
+SQLite WAL files. The DBs run in WAL mode, so you'll see *.db-wal/*.db-shm sidecars; they're git-ignored. Don't copy a DB while the app runs — use the built-in backup (online-backup API) instead.
+Nested forms are invalid HTML. The Settings "Back up now" button lives in the main form and branches on an action value rather than being its own nested <form>. Keep new submit actions in the same pattern.
+Monitor config is applied at import. Changing stations requires a restart by design; don't expect live station edits.
+Playwright must be installed to even import the app, because market_monitor.py imports it at top. That's why the stub trick above is needed for headless testing, and why README lists Playwright as a hard requirement.
+Config edits are global, last-write-wins. Settings are shared by all browsers; two people saving at once = last save wins. Fine for a small newsroom, but know it.
+11. What could be added next (roadmap)
+
+Ordered roughly by value/effort:
+
+Edit-task form for Maintenance — currently you add/complete/remove; editing a task's schedule means remove-and-re-add. A small, obvious next slice.
+Automation / alerts (channel-agnostic first). A daily background check (same pattern as backup_loop) that surfaces due/overdue maintenance and new repeat-flags to an in-app "Alerts" view + a log file — no external setup. Then optional delivery via email (SMTP), Microsoft Teams, or Slack (webhook URL in Settings). The trigger logic is channel-independent; only delivery differs.
+Weekly digest for Post-Show Report (recap of recurring issues, still-open items, reached-air rate).
+Reports search/filter and CSV export — once weeks of data pile up.
+Reporter "remember me" — store the name per browser so crew don't retype it.
+iCal/.ics feed for maintenance, if people want tasks in their real Outlook/Google calendars.
+Cable/air tuner migration for the monitor — the capture seam and --check dry-run are already in place; it awaits hardware (a network tuner per channel + ffmpeg), then only the "is it live" judgment layer changes.
+12. Onboarding checklist (pick-it-up-cold)
+Install Python 3.9+ and pip install playwright + playwright install chromium.
+python wlwt_site.py, open http://localhost:8090/, click through all three tools and Settings (unlock with 1111).
+Read wlwt_site.py top-to-bottom once — the CSS constants, then page(), then the *_body() functions, then Handler. That's 80% of the app.
+Skim reports_db.py and maintenance_db.py for the schemas and the flags() / task_status() logic.
+Make a trivial change (e.g., a label), then run the section-9 verification protocol to confirm you can build and test safely.
+When in doubt about "why is it like this," check section 7 before changing it.
